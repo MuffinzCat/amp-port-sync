@@ -3,6 +3,7 @@
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -32,6 +33,139 @@ PRIVATE_KEY_MARKERS = (
 )
 
 
+@dataclass(frozen=True)
+class Finding:
+    category: str
+    path: str
+    line: int
+    explanation: str
+
+
+def line_number_for_offset(text, offset):
+    return text.count("\n", 0, offset) + 1
+
+
+def password_findings(path, text):
+    findings = []
+    pattern = re.compile(
+        r"(?i)(password|passwd|secret|credential)\s*[:=]\s*[^\s\"'#`$]+"
+    )
+    for match in pattern.finditer(text):
+        value = match.group(0).lower()
+        if "re.compile(" in value:
+            continue
+        if "replace" in value or "placeholder" in value or "example" in value:
+            continue
+        findings.append(Finding(
+            "password-or-secret assignment",
+            str(path),
+            line_number_for_offset(text, match.start()),
+            "suspicious assigned value",
+        ))
+    return findings
+
+
+def bearer_findings(path, text):
+    findings = []
+    pattern = re.compile(
+        r"(?i)(authorization\s*[:=].*bearer\s+|bearer\s+)"
+        r"[A-Za-z0-9._~+/-]{12,}"
+    )
+    for match in pattern.finditer(text):
+        findings.append(Finding(
+            "bearer-token value",
+            str(path),
+            line_number_for_offset(text, match.start()),
+            "suspicious bearer token",
+        ))
+    return findings
+
+
+def session_findings(path, text):
+    findings = []
+    pattern = re.compile(
+        r"(?i)(session[_ -]?id|session[_ -]?token)\s*[:=]\s*[A-Za-z0-9._~+/=-]{12,}"
+    )
+    for match in pattern.finditer(text):
+        findings.append(Finding(
+            "session-token assignment",
+            str(path),
+            line_number_for_offset(text, match.start()),
+            "suspicious session token",
+        ))
+    return findings
+
+
+def private_key_findings(path, text):
+    findings = []
+    for marker in PRIVATE_KEY_MARKERS:
+        pattern = re.compile(re.escape(marker), re.IGNORECASE)
+        for match in pattern.finditer(text):
+            findings.append(Finding(
+                "private-key marker",
+                str(path),
+                line_number_for_offset(text, match.start()),
+                "private-key material marker",
+            ))
+    return findings
+
+
+def provider_token_findings(path, text):
+    findings = []
+    pattern = re.compile(
+        r"(?i)\b(gh[pousr]_[A-Za-z0-9]{20,}|"
+        r"AKIA[A-Z0-9]{16}|"
+        r"xox[baprs]-[A-Za-z0-9-]+)\b"
+    )
+    for match in pattern.finditer(text):
+        findings.append(Finding(
+            "provider credential token",
+            str(path),
+            line_number_for_offset(text, match.start()),
+            "obvious provider token",
+        ))
+    return findings
+
+
+def filename_findings(path):
+    if path.name in ("amp-port-sync.env", ".env") or path.suffix.lower() in (
+        ".env", ".pem", ".key", ".p12", ".pfx", ".crt", ".cer"
+    ):
+        return [Finding(
+            "credential/private filename",
+            str(path),
+            1,
+            "forbidden credential or private filename",
+        )]
+    return []
+
+
+def attribution_findings(path, text):
+    findings = []
+    for pattern_text in FORBIDDEN_ATTRIBUTION:
+        pattern = re.compile(pattern_text, re.IGNORECASE)
+        for match in pattern.finditer(text):
+            findings.append(Finding(
+                "prohibited attribution",
+                str(path),
+                line_number_for_offset(text, match.start()),
+                "prohibited repository attribution",
+            ))
+    return findings
+
+
+def structured_findings(path, text):
+    findings = []
+    findings.extend(filename_findings(path))
+    findings.extend(password_findings(path, text))
+    findings.extend(bearer_findings(path, text))
+    findings.extend(session_findings(path, text))
+    findings.extend(private_key_findings(path, text))
+    findings.extend(provider_token_findings(path, text))
+    findings.extend(attribution_findings(path, text))
+    return findings
+
+
 def tracked_files():
     output = subprocess.run(
         ["git", "ls-files", "-z"],
@@ -44,101 +178,42 @@ def tracked_files():
 
 
 def is_obviously_sensitive(path, text):
-    lowered = text.lower()
-    if path.name in ("amp-port-sync.env", ".env") or path.suffix.lower() in (
-        ".env",
-        ".pem",
-        ".key",
-        ".p12",
-        ".pfx",
-        ".crt",
-        ".cer",
-    ):
-        return True
-    for marker in PRIVATE_KEY_MARKERS:
-        if marker.lower() in lowered:
-            return True
-
-    password_assignment = re.compile(
-        r"(?i)(password|passwd|secret|credential)\s*[:=]\s*[^\s\"'#`$]+"
-    )
-    for match in password_assignment.finditer(text):
-        value = match.group(0).lower()
-        if "re.compile(" in value:
-            continue
-        if "replace" in value or "placeholder" in value or "example" in value:
-            continue
-        return True
-
-    bearer_value = re.compile(
-        r"(?i)(authorization\s*[:=].*bearer\s+|bearer\s+)"
-        r"[A-Za-z0-9._~+/-]{12,}"
-    )
-    if bearer_value.search(text):
-        return True
-
-    session_value = re.compile(
-        r"(?i)(session[_ -]?id|session[_ -]?token)\s*[:=]\s*[A-Za-z0-9._~+/=-]{12,}"
-    )
-    if session_value.search(text):
-        return True
-
-    obvious_secret = re.compile(
-        r"(?i)\b(gh[pousr]_[A-Za-z0-9]{20,}|"
-        r"AKIA[A-Z0-9]{16}|"
-        r"xox[baprs]-[A-Za-z0-9-]+)\b"
-    )
-    return bool(obvious_secret.search(text))
-
-def line_number_for_text(text, match):
-    if match is None:
-        return 1
-    return text.count("\n", 0, match.start()) + 1
+    return bool(structured_findings(path, text))
 
 
 def main():
-    failures = []
+    findings = []
     for path in tracked_files():
         try:
             raw = path.read_bytes()
         except OSError as exc:
-            failures.append("{}: unreadable: {}".format(path, exc))
+            findings.append(Finding("unreadable tracked file", str(path), 1, "file could not be read"))
             continue
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
-            failures.append("{}: non-text tracked file".format(path))
+            findings.append(Finding("non-text tracked file", str(path), 1, "tracked file is not UTF-8 text"))
             continue
-        if is_obviously_sensitive(path, text):
-            line = 1
-            private_match = next(
-                (re.search(re.escape(marker), text, re.IGNORECASE)
-                 for marker in PRIVATE_KEY_MARKERS
-                 if re.search(re.escape(marker), text, re.IGNORECASE)),
-                None,
-            )
-            if private_match:
-                line = line_number_for_text(text, private_match)
-            failures.append(
-                "{}:{}: possible secret or private material".format(path, line)
-            )
-        for pattern in FORBIDDEN_ATTRIBUTION:
-            match = re.search(pattern, text, re.IGNORECASE)
-            if match:
-                line = line_number_for_text(text, match)
-                failures.append(
-                    "{}:{}: prohibited attribution reference".format(path, line)
-                )
+        findings.extend(structured_findings(path, text))
 
-    commit_log = subprocess.run(
-        ["git", "log", "--format=%H%n%B%n", "--all"],
+    commits = subprocess.run(
+        ["git", "log", "--format=%H%x00%B%x00", "--all"],
         check=True,
         capture_output=True,
         text=True,
     ).stdout
-    for pattern in FORBIDDEN_ATTRIBUTION:
-        if re.search(pattern, commit_log, re.IGNORECASE):
-            failures.append("Git commit history: prohibited attribution reference")
+    for record in commits.split("\0"):
+        if not record:
+            continue
+        for pattern_text in FORBIDDEN_ATTRIBUTION:
+            match = re.search(pattern_text, record, re.IGNORECASE)
+            if match:
+                findings.append(Finding(
+                    "prohibited commit attribution",
+                    "git-commit-history",
+                    record.count("\n", 0, match.start()) + 1,
+                    "commit message contains prohibited attribution",
+                ))
 
     for path in (
         Path(".env"),
@@ -146,11 +221,21 @@ def main():
         Path("SESSION.env"),
     ):
         if path.exists():
-            failures.append("{}: forbidden credential/config file".format(path))
+            findings.append(Finding(
+                "credential/private filename",
+                str(path),
+                1,
+                "forbidden credential or private config",
+            ))
 
-    if failures:
-        for failure in failures:
-            print(failure)
+    if findings:
+        for finding in findings:
+            print("{} | {}:{} | {}".format(
+                finding.category,
+                finding.path,
+                finding.line,
+                finding.explanation,
+            ))
         return 1
     print("repository secret and attribution scan: PASS")
     return 0
