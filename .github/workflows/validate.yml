@@ -22,16 +22,12 @@ jobs:
 
       - name: Reject forbidden credential files and secret patterns
         run: |
-          test -z "$(find . -type f \
-            \( -name '.env' -o -name '*.env' -o -name '*.pem' -o -name '*.key' \
-               -o -name 'id_rsa' -o -name 'id_ed25519' \) \
-            -not -path './.git/*')"
-          if grep -RInE 'Authorization: Bearer [A-Za-z0-9]|SESSIONID|BEGIN (RSA|EC|OPENSSH) PRIVATE KEY' \
-            --exclude=amp_port_sync.py --exclude=test_amp_port_sync.py \
-            --exclude-dir=.git --exclude-dir=.github .; then exit 1; fi
+          set -euo pipefail
+          python3 tools/check_release_safety.py
 
       - name: Confirm no shell execution or live default
         run: |
+          set -euo pipefail
           if grep -RInE 'shell[[:space:]]*=[[:space:]]*True|os\.system|subprocess[^[:space:]]*shell' src; then exit 1; fi
           grep -n -- '--live' src/amp_port_sync.py
           grep -n 'action="store_true"' src/amp_port_sync.py
