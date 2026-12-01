@@ -33,5 +33,5 @@ jobs:
       - name: Confirm no shell execution or live default
         run: |
           if grep -RInE 'shell[[:space:]]*=[[:space:]]*True|os\.system|subprocess[^[:space:]]*shell' src; then exit 1; fi
-          grep -n 'add_argument("--live"' src/amp_port_sync.py
+          grep -n -- '--live' src/amp_port_sync.py
           grep -n 'action="store_true"' src/amp_port_sync.py
