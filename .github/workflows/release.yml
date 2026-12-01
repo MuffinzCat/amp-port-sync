@@ -1,0 +1,189 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+      - 'v[0-9]*.[0-9]*.[0-9]*-alpha.*'
+      - 'v[0-9]*.[0-9]*.[0-9]*-beta.*'
+      - 'v[0-9]*.[0-9]*.[0-9]*-rc.*'
+
+permissions:
+  contents: read
+
+jobs:
+  validate-and-build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ github.ref_name }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      package-version: ${{ steps.version.outputs.package-version }}
+    steps:
+      - name: Check out exact tagged commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+
+      - name: Validate tag and convert package version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            echo "package-version=${BASH_REMATCH[1]}-1" >> "$GITHUB_OUTPUT"
+          elif [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-(alpha|beta|rc)\.([0-9]+)$ ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "package-version=${BASH_REMATCH[1]}~${BASH_REMATCH[2]}.${BASH_REMATCH[3]}-1" >> "$GITHUB_OUTPUT"
+          else
+            echo "Unsupported release tag: $TAG" >&2
+            exit 1
+          fi
+
+      - name: Fetch origin main and verify tag ancestry
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main --quiet
+          TAGGED_COMMIT="$(git rev-parse 'HEAD^{commit}')"
+          if ! git merge-base --is-ancestor "$TAGGED_COMMIT" origin/main; then
+            echo "Tagged commit is not contained in origin/main" >&2
+            exit 1
+          fi
+
+      - name: Compile source
+        run: python3 -m compileall -q src
+
+      - name: Run standard-library tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Run static and secret checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --check
+          python3 tools/check_release_safety.py
+          if grep -RInE 'shell[[:space:]]*=[[:space:]]*True|os\.system|subprocess[^[:space:]]*shell' src; then exit 1; fi
+          grep -n -- '--live' src/amp_port_sync.py
+
+      - name: Install Debian validation tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends debhelper dh-python dpkg-dev python3 python3-setuptools miniupnpc lintian
+
+      - name: Build Debian package
+        shell: bash
+        run: |
+          set -euo pipefail
+          PACKAGE_VERSION="${{ steps.version.outputs.package-version }}"
+          sed -i "1c amp-port-sync (${PACKAGE_VERSION}) unstable; urgency=medium" debian/changelog
+          dpkg-buildpackage -b -us -uc
+          mkdir -p artifacts
+          find .. -maxdepth 1 -type f -name 'amp-port-sync_*.deb' -exec cp {} artifacts/ \;
+          test "$(find artifacts -maxdepth 1 -type f -name '*.deb' | wc -l)" -eq 1
+
+      - name: Inspect and lint Debian package
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEB="$(find artifacts -maxdepth 1 -type f -name '*.deb' | head -n1)"
+          PACKAGE_VERSION="${{ steps.version.outputs.package-version }}"
+          test "$(dpkg-deb --field "$DEB" Package)" = "amp-port-sync"
+          test "$(dpkg-deb --field "$DEB" Architecture)" = "all"
+          test "$(dpkg-deb --field "$DEB" Version)" = "$PACKAGE_VERSION"
+          DEPENDS="$(dpkg-deb --field "$DEB" Depends)"
+          for REQUIRED in python3 miniupnpc; do
+            if [[ ",${DEPENDS}," != *",${REQUIRED},"* ]]; then
+              echo "Missing dependency: ${REQUIRED}" >&2
+              exit 1
+            fi
+          done
+          dpkg-deb --contents "$DEB"
+          dpkg-deb --contents "$DEB" | grep -q '/usr/bin/amp-port-sync'
+          if dpkg-deb --contents "$DEB" | grep -Eiq '\.(env|pem|key|p12|pfx|crt|cer)$|/etc/.*(credential|amp-port-sync\.env)|SESSIONID|Bearer'; then
+            echo "Forbidden private or credential content in package" >&2
+            exit 1
+          fi
+          lintian "$DEB"
+
+      - name: Smoke-install Debian package
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEB="$(find artifacts -maxdepth 1 -type f -name '*.deb' | head -n1)"
+          sudo apt-get install -y "./$DEB"
+          /usr/bin/amp-port-sync --help
+
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum -- *.deb > SHA256SUMS
+          sha256sum --check SHA256SUMS
+
+      - name: Upload release artefacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: amp-port-sync-release
+          path: |
+            artifacts/*.deb
+            artifacts/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: validate-and-build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download validated release artefacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: amp-port-sync-release
+          path: artifacts
+
+      - name: Verify checksums and release inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum --check SHA256SUMS
+          test "$(find . -maxdepth 1 -type f -name '*.deb' | wc -l)" -eq 1
+          test -f SHA256SUMS
+
+      - name: Recheck release does not exist
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.validate-and-build.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists for $TAG" >&2
+            exit 1
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish GitHub release
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.validate-and-build.outputs.tag }}"
+          PRERELEASE_ARGS=()
+          if [[ "${{ needs.validate-and-build.outputs.prerelease }}" == "true" ]]; then
+            PRERELEASE_ARGS+=(--prerelease)
+          fi
+          gh release create "$TAG" \
+            artifacts/*.deb artifacts/SHA256SUMS \
+            --title "amp-port-sync ${TAG}" \
+            --generate-notes \
+            --verify-tag \
+            "${PRERELEASE_ARGS[@]}"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

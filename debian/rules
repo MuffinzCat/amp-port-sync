@@ -1,0 +1,16 @@
+#!/usr/bin/make -f
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	python3 -m compileall -q src
+
+override_dh_auto_test:
+	python3 -m unittest discover -s tests -v
+
+override_dh_auto_install:
+	install -Dm0755 src/amp_port_sync.py debian/amp-port-sync/usr/bin/amp-port-sync
+	install -Dm0644 README.md debian/amp-port-sync/usr/share/doc/amp-port-sync/README.md
+	install -Dm0644 docs/safety-model.md debian/amp-port-sync/usr/share/doc/amp-port-sync/safety-model.md
+	install -Dm0644 examples/amp-port-sync-policy.example.json debian/amp-port-sync/usr/share/doc/amp-port-sync/amp-port-sync-policy.example.json

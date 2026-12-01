@@ -1,0 +1,15 @@
+Source: amp-port-sync
+Section: net
+Priority: optional
+Maintainer: MuffinzCat <33560694+MuffinzCat@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), python3
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Homepage: https://github.com/MuffinzCat/amp-port-sync
+
+Package: amp-port-sync
+Architecture: all
+Depends: python3, miniupnpc
+Description: AMP application-state to UPnP port reconciliation
+ A small TF2-only prototype that dry-runs or, explicitly, reconciles
+ one approved AMP game-server UDP port with an UPnP mapping.

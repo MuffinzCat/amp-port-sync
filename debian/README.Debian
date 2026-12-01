@@ -1,0 +1,8 @@
+amp-port-sync
+=============
+
+This package is a TF2-only prototype. It does not create credentials, AMP
+accounts, UPnP mappings, or persistent services during installation.
+
+Run without --live for dry-run reconciliation. Live changes require explicit
+command-line opt-in and manual review.
