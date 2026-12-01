@@ -64,6 +64,8 @@ def is_obviously_sensitive(path, text):
     )
     for match in password_assignment.finditer(text):
         value = match.group(0).lower()
+        if "re.compile(" in value:
+            continue
         if "replace" in value or "placeholder" in value or "example" in value:
             continue
         return True
