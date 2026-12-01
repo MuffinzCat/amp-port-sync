@@ -1,0 +1,24 @@
+{
+  "prototype": "TF2-Test01",
+  "current_runtime_support": "tf2-only",
+  "future_policy_direction": {
+    "gameplay_query_candidates": [
+      "27015 UDP"
+    ],
+    "denied_administration_rcon_control_ports": [
+      "27005 UDP",
+      "27020 UDP",
+      "8081 TCP",
+      "2224 TCP",
+      "RCON",
+      "metrics",
+      "AMP web interface"
+    ],
+    "pending_or_unfamiliar_template_proposals": []
+  },
+  "notes": [
+    "This file is documentation only.",
+    "The current runtime does not read or enforce this JSON policy.",
+    "Future multi-instance support requires explicit per-game approval."
+  ]
+}

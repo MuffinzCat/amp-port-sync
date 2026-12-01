@@ -1,0 +1,37 @@
+name: Validate
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Compile source
+        run: python3 -m compileall -q src
+
+      - name: Run standard-library tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Reject forbidden credential files and secret patterns
+        run: |
+          test -z "$(find . -type f \
+            \( -name '.env' -o -name '*.env' -o -name '*.pem' -o -name '*.key' \
+               -o -name 'id_rsa' -o -name 'id_ed25519' \) \
+            -not -path './.git/*')"
+          if grep -RInE 'Authorization: Bearer [A-Za-z0-9]|SESSIONID|BEGIN (RSA|EC|OPENSSH) PRIVATE KEY' \
+            --exclude=amp_port_sync.py --exclude=test_amp_port_sync.py \
+            --exclude-dir=.git --exclude-dir=.github .; then exit 1; fi
+
+      - name: Confirm no shell execution or live default
+        run: |
+          if grep -RInE 'shell[[:space:]]*=[[:space:]]*True|os\.system|subprocess[^[:space:]]*shell' src; then exit 1; fi
+          grep -n 'add_argument("--live"' src/amp_port_sync.py
+          grep -n 'action="store_true"' src/amp_port_sync.py

@@ -1,0 +1,52 @@
+# Credentials and environment data
+.env
+.env.*
+*.env
+/amp-port-sync.env
+/etc/
+
+# Secrets and private material
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*.gpg
+id_rsa
+id_ed25519
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+*.egg-info/
+dist/
+build/
+
+# Debian/package/build output
+*.deb
+*.changes
+*.buildinfo
+*.ddeb
+debian/.debhelper/
+debian/files
+
+# Test output
+test-results/
+results/
+*.log
+coverage.xml
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
